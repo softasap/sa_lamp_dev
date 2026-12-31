@@ -1,0 +1,64 @@
+---
+# RULE: no play-level become. The role must never inherit global root —
+# role tasks declare become: true individually where they need it.
+# (Connection user in these containers is root anyway, but keep the shape
+# identical to the default scenario so the rule holds everywhere.)
+# The containers run real systemd (safe cgroup recipe), so unlike the
+# legacy docker_test convention the FULL stack is served here: mariadb,
+# php-fpm and nginx all run and the GOLD round-trip executes in-container.
+- name: Converge
+  hosts: all
+
+  vars:
+    ansible_python_interpreter: auto
+
+  pre_tasks:
+    # geerlingguy images strip manpages; php* postinsts run
+    # update-alternatives which needs /usr/share/man/man1 (same shape as
+    # the openjdk case).
+    - name: Ensure man directory exists (php postinst requirement)
+      ansible.builtin.file:
+        path: /usr/share/man/man1
+        state: directory
+        mode: "0755"
+      become: true
+
+    # /run/php is created by the php-fpm package's tmpfiles.d entry, but
+    # systemd-tmpfiles only ran at container boot - before php-fpm was
+    # installed. Without the dir the fpm master cannot create its pid +
+    # socket files and the service start fails.
+    - name: Ensure php-fpm runtime dir (tmpfiles only ran at boot)
+      ansible.builtin.file:
+        path: /run/php
+        state: directory
+        mode: "0755"
+      become: true
+
+    # geerlingguy images ship with empty/stale apt lists — refresh before
+    # the stack installs packages. cache_valid_time keeps idempotence
+    # green; retries ride out unattended-upgrades holding the dpkg lock.
+    - name: Refresh apt package lists
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 86400
+      become: true
+      retries: 5
+      delay: 30
+      register: apt_refresh
+      until: apt_refresh is not failed
+      when: ansible_pkg_mgr == 'apt'
+
+  tasks:
+    - name: Compose the LEMP stack (mariadb + php-fpm + nginx)
+      ansible.builtin.include_role:
+        name: sa-mariadb
+    - name: Install php-fpm (Debian family via sa-php-fpm)
+      ansible.builtin.include_role:
+        name: sa-php-fpm
+    - name: Install nginx
+      ansible.builtin.include_role:
+        name: sa-nginx
+
+    - name: Apply role under test
+      ansible.builtin.include_role:
+        name: "{{ role_under_test | default('role_under_test') }}"
