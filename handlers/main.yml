@@ -1,0 +1,14 @@
+---
+- name: Tools | Restart php-fpm
+  ansible.builtin.service:
+    name: "{{ _fpm_service }}"
+    state: restarted
+  when: not docker_test | default(false) | bool
+  become: true
+
+- name: Tools | Restart nginx
+  ansible.builtin.service:
+    name: nginx
+    state: restarted
+  when: not docker_test | default(false) | bool
+  become: true

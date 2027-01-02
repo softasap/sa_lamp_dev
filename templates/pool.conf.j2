@@ -1,12 +1,14 @@
+; Dedicated php-fpm pool for the dev-tools site (dashboard/adminer/
+; pimpmylog). Socket path is per-family (tasks_fpm_facts.yml).
 [dashboard]
 
-user = {{ dashboard_php_pool_user }}
-group = www-data
+user = {{ _pool_user }}
+group = {{ dashboard_web_user }}
 
-listen = /run/php/dashboard-fpm.sock
+listen = {{ _fpm_socket }}
 
-listen.owner  = www-data
-listen.group  = www-data
+listen.owner = {{ dashboard_web_user }}
+listen.group = {{ dashboard_web_user }}
 pm = dynamic
 
 pm.max_children = 5

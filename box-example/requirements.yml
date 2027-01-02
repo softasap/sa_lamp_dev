@@ -1,3 +1,8 @@
+- src: softasap.sa-mariadb
+  name: sa-mariadb
+- src: softasap.sa-php-fpm
+  name: sa-php-fpm
+- src: softasap.sa-nginx
+  name: sa-nginx
 - src: softasap.sa_lamp_dev
   name: sa_lamp_dev
-
