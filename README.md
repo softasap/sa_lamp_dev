@@ -1,7 +1,7 @@
 sa_lamp_dev
 ===========
 
-[![Build Status](https://github.com/softasap/sa_lamp_dev/workflows/CI/badge.svg?event=push)](https://github.com/softasap/sa_lamp_dev/actions?query=workflow%3ACI)
+[![Build Status](https://github.com/softasap/sa_lamp_dev/workflows/CI/badge.svg)](https://github.com/softasap/sa_lamp_dev/actions?query=workflow%3ACI)
 
 Development tools layer over a unix dev box (targeting vagrant, generally).
 The role does not install the stack itself - it expects nginx, PHP-FPM and
