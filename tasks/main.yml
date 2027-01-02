@@ -1,48 +1,131 @@
 ---
+# Development tools layer over an already-provisioned LEMP dev box:
+# expects nginx (sa-nginx), PHP-FPM and MariaDB (sa-mariadb) to be
+# installed by companion roles. Adds PimpMyLog, Adminer, a dashboard
+# page, a phpinfo() page, a dedicated php-fpm pool for the tools site
+# and the nginx vhost serving it all.
 
-  - include_tasks: tasks_pimpmylogs.yml
+- name: Tools | Resolve PHP-FPM layout facts
+  ansible.builtin.include_tasks: tasks_fpm_facts.yml
 
-  - include_tasks: tasks_adminer.yml
+- name: Tools | Ensure tools base dir exists
+  ansible.builtin.file:
+    path: "{{ lamp_dev_tools_base_dir }}"
+    state: directory
+    owner: "{{ deployer_user }}"
+    group: "{{ dashboard_web_user }}"
+    mode: "0755"
+  become: true
 
-  - name: Tools | Template dashboard dependencies
-    unarchive:
-      src: files/dashboard.tar.gz
-      dest: "{{ lamp_dev_tools_base_dir }}"
-      owner: "{{ deployer_user }}"
-      group: "www-data"
-    become: yes
+- name: Tools | Ensure git and xz are present (pimpmylog clone; the legacy
+        dashboard.tar.gz asset is xz-compressed despite the name)
+  ansible.builtin.package:
+    name: "{{ ['git', 'xz-utils'] if ansible_os_family == 'Debian' else ['git', 'xz'] }}"
+    state: present
+  become: true
 
-  - name: Tools | Template dashboard index
-    template: src="dashboard.php.j2" dest="{{ lamp_dev_tools_base_dir }}/index.php"
-    become: yes
+- name: Tools | Install PimpMyLog
+  ansible.builtin.include_tasks: tasks_pimpmylogs.yml
 
-  - name: Tools | Template dashboard index
-    template: src="info.php.j2" dest="{{ lamp_dev_tools_base_dir }}/info.php"
-    become: yes
+- name: Tools | Install Adminer
+  ansible.builtin.include_tasks: tasks_adminer.yml
 
-  - name: Tools | Template dashboard phppool
-    template: src="pool.conf.j2" dest="/etc/php/{{ lamp_dev_tools_php_family }}/fpm/pool.d/dashboard.conf"
-    when: docker_test is not defined
-    become: yes
+- name: Tools | Unpack dashboard static assets
+  ansible.builtin.unarchive:
+    src: files/dashboard.tar.gz
+    dest: "{{ lamp_dev_tools_base_dir }}"
+    owner: "{{ deployer_user }}"
+    group: "{{ dashboard_web_user }}"
+  become: true
 
-  - name: Tools | Template nginx config
-    template: src="tools_http.conf.j2" dest="/etc/nginx/sites-enabled/tools.conf"
-    when: docker_test is not defined
-    become: yes
+- name: Tools | Render dashboard index
+  ansible.builtin.template:
+    src: dashboard.php.j2
+    dest: "{{ lamp_dev_tools_base_dir }}/index.php"
+    owner: "{{ deployer_user }}"
+    group: "{{ dashboard_web_user }}"
+    mode: "0644"
+  become: true
 
-  - name: Tools | Promote dashboard pool user to the poweruser
-    user:
-      name: "{{ dashboard_php_pool_user }}"
-      groups: adm
-      append: yes
-    become: yes
+- name: Tools | Render phpinfo page
+  ansible.builtin.template:
+    src: info.php.j2
+    dest: "{{ lamp_dev_tools_base_dir }}/info.php"
+    owner: "{{ deployer_user }}"
+    group: "{{ dashboard_web_user }}"
+    mode: "0644"
+  become: true
 
-  - name: Restart php fpm
-    service: name="php{{ lamp_dev_tools_php_family }}-fpm" state="restarted"
-    when: docker_test is not defined
-    become: yes
+# docker_test convention (kept from the legacy role, semantics fixed):
+# legacy used `docker_test is not defined`, which any companion role
+# persisting the docker_test fact (e.g. sa-php-fpm) silently turned into
+# "never serve" - the boolean form below is the working check.
+- name: Tools | Ensure php-fpm runtime dir for the dashboard socket
+  ansible.builtin.file:
+    path: "{{ _fpm_socket | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+  when: not docker_test | default(false) | bool
 
-  - name: Restart webserver
-    service: name="nginx" state="restarted"
-    when: docker_test is not defined
-    become: yes
+- name: Tools | Ensure a dedicated pool user exists when running as root
+  # In root-context runs (e.g. containers) ansible_user_id is root and
+  # php-fpm refuses pools running as root - fall back to a dedicated
+  # system user instead.
+  ansible.builtin.user:
+    name: dashboard
+    system: true
+    group: "{{ dashboard_web_user }}"
+  become: true
+  when: dashboard_php_pool_user == 'root'
+
+- name: Tools | Resolve the effective pool user
+  ansible.builtin.set_fact:
+    _pool_user: "{{ 'dashboard' if dashboard_php_pool_user == 'root' else dashboard_php_pool_user }}"
+
+- name: Tools | Render dashboard php-fpm pool
+  ansible.builtin.template:
+    src: pool.conf.j2
+    dest: "{{ _fpm_pool_dir }}/dashboard.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  when: not docker_test | default(false) | bool
+  notify:
+    - Tools | Restart php-fpm
+
+- name: Tools | Promote dashboard pool user to the poweruser group
+  ansible.builtin.user:
+    name: "{{ _pool_user }}"
+    groups: adm
+    append: true
+  become: true
+
+- name: Tools | Render nginx vhost for the tools site
+  ansible.builtin.template:
+    src: tools_http.conf.j2
+    dest: /etc/nginx/sites-enabled/tools.conf
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  when: not docker_test | default(false) | bool
+  notify:
+    - Tools | Restart nginx
+
+- name: Tools | Flush handlers (restart fpm + nginx once, only on change)
+  ansible.builtin.meta: flush_handlers
+
+- name: Tools | Ensure php-fpm and nginx are running
+  ansible.builtin.service:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+  become: true
+  when: not docker_test | default(false) | bool
+  loop:
+    - "{{ _fpm_service }}"
+    - nginx

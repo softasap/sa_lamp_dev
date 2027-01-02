@@ -1,6 +1,6 @@
 server {
-listen 80 default;
-listen [::]:80 default;
+listen 80 default_server;
+listen [::]:80 default_server;
 
 server_name _;
 
@@ -42,11 +42,10 @@ location ~* \.(jpg|jpeg|gif|css|png|js|ico)$ {
 }
 
 location ~ \.php$ {
-  # With php-fpm (or other unix sockets);
+  # via the dedicated dashboard php-fpm pool (unix socket)
   fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
   include fastcgi_params;
-  fastcgi_pass unix:/run/php/dashboard-fpm.sock;
-  # With php-fpm (or other unix sockets);
+  fastcgi_pass unix:{{ _fpm_socket }};
 }
 
 location ~ /\.ht {

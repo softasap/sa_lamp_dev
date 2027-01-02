@@ -1,0 +1,244 @@
+---
+# Docker-scenario verification: the containers run systemd as PID 1
+# (safe cgroup recipe), so the FULL GOLD round-trip runs in-container:
+# PHP served by the role vhost + pool reads MariaDB and renders a
+# control value, then the serving chain restarts and still renders.
+# Service-facts assertions are skipped per boilerplate convention; the
+# functional queries below already prove the stack is up.
+- name: Verify dev tools installation (docker)
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    _mariadb_socket: "{{ '/var/lib/mysql/mysql.sock' if ansible_os_family == 'RedHat' else '/run/mysqld/mysqld.sock' }}"
+    _gold_control: "lampdev-gold-{{ inventory_hostname }}-1231"
+  tasks:
+    - name: Verify | Gather package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert MariaDB server package present
+      ansible.builtin.assert:
+        that:
+          - >-
+            'mariadb-server' in ansible_facts.packages
+            or 'mariadb' in ansible_facts.packages
+        fail_msg: "MariaDB server package is not installed"
+        success_msg: "MariaDB server package is installed"
+
+    - name: Verify | Assert nginx package present
+      ansible.builtin.assert:
+        that:
+          - "'nginx' in ansible_facts.packages"
+        fail_msg: "nginx package is not installed"
+        success_msg: "nginx package is installed"
+
+    - name: Verify | Assert PHP packages present
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.packages.keys() | select('match', '^php') | list | length > 0
+        fail_msg: "PHP packages are not installed"
+        success_msg: "PHP packages are installed"
+
+    # Include the ROLE'S OWN detection file (single source of truth;
+    # role defaults are not loaded by a path include, hence the explicit
+    # selector var).
+    - name: Verify | Detect PHP-FPM layout facts (role logic)
+      ansible.builtin.include_tasks: ../../tasks/tasks_fpm_facts.yml
+      vars:
+        lamp_dev_tools_php_family: "default"
+
+    - name: Verify | Check nginx config syntax (absolute path)
+      ansible.builtin.command: /usr/sbin/nginx -t
+      changed_when: false
+
+    - name: Verify | Assert role artifacts on disk
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /var/www/tools/index.php
+        - /var/www/tools/info.php
+        - /var/www/tools/adminer/index.php
+        - /var/www/tools/pimpmylog/index.php
+        - "{{ _fpm_pool_dir }}/dashboard.conf"
+        - /etc/nginx/sites-enabled/tools.conf
+      register: _artifacts
+
+    - name: Verify | Assert every artifact exists
+      ansible.builtin.assert:
+        that:
+          - _artifacts.results | rejectattr('stat', 'defined') | list | length == 0
+          - _artifacts.results | selectattr('stat.exists', 'equalto', false) | list | length == 0
+        fail_msg: "One or more role artifacts are missing"
+        success_msg: >-
+          All {{ _artifacts.results | length }} role artifacts present
+          ({{ _artifacts.results | map(attribute='item') | join(', ') }})
+
+    - name: Verify | Query MariaDB client version
+      ansible.builtin.command:
+        cmd: mariadb --version
+      register: _mariadb_version
+      changed_when: false
+
+    - name: Verify | Assert a version was reported
+      ansible.builtin.assert:
+        that:
+          - _mariadb_version.stdout | length > 0
+        fail_msg: "MariaDB did not report a version"
+        success_msg: "MariaDB reports {{ _mariadb_version.stdout }}"
+
+    - name: Verify | Ensure the serving chain is up
+      ansible.builtin.service:
+        name: "{{ item }}"
+        state: started
+      loop:
+        - mariadb
+        - "{{ _fpm_service }}"
+        - nginx
+
+    # --- GOLD round-trip (identical to the default scenario)
+    - name: Verify | GOLD | Create probe database and user
+      ansible.builtin.command:
+        cmd: >-
+          mariadb -e
+          "CREATE DATABASE IF NOT EXISTS lamp_gold_db;
+           CREATE USER IF NOT EXISTS 'lamp_gold'@'localhost' IDENTIFIED BY 'lamp_gold';
+           GRANT ALL ON lamp_gold_db.* TO 'lamp_gold'@'localhost';
+           FLUSH PRIVILEGES;"
+      changed_when: false
+
+    - name: Verify | GOLD | Write PHP probe into the tools site
+      ansible.builtin.copy:
+        dest: /var/www/tools/gold.php
+        content: |
+          <?php
+          mysqli_report(MYSQLI_REPORT_OFF);
+          $c = @mysqli_connect('localhost', 'lamp_gold', 'lamp_gold', 'lamp_gold_db', null, '{{ _mariadb_socket }}');
+          if (!$c) { echo 'LAMP_FAIL:' . mysqli_connect_error(); exit(1); }
+          mysqli_query($c, 'CREATE TABLE IF NOT EXISTS gold (id INT PRIMARY KEY, val VARCHAR(64))');
+          mysqli_query($c, "INSERT IGNORE INTO gold VALUES (1, '{{ _gold_control }}')");
+          $r = mysqli_query($c, 'SELECT val FROM gold WHERE id = 1');
+          echo 'LAMP_OK:' . mysqli_fetch_row($r)[0];
+        mode: "0644"
+
+    - name: Verify | GOLD | Fetch the probe through the tools vhost
+      ansible.builtin.uri:
+        url: http://localhost/gold.php
+        return_content: true
+      register: _gold_probe
+      until: _gold_probe.status == 200
+      retries: 5
+      delay: 3
+
+    - name: Verify | GOLD | Assert PHP executed and read MariaDB
+      ansible.builtin.assert:
+        that:
+          - "'LAMP_OK:{{ _gold_control }}' in _gold_probe.content"
+        fail_msg: "GOLD round-trip failed: {{ _gold_probe.content }}"
+        success_msg: "GOLD round-trip OK: {{ _gold_probe.content }}"
+
+    - name: Verify | Fetch dashboard index
+      ansible.builtin.uri:
+        url: http://localhost/
+        return_content: true
+      register: _http_index
+
+    - name: Verify | Assert dashboard rendered
+      ansible.builtin.assert:
+        that:
+          - "'Development Server' in _http_index.content"
+          - "'softasap.sa_lamp_dev' in _http_index.content"
+        fail_msg: "Dashboard index did not render"
+        success_msg: "Dashboard index renders"
+
+    - name: Verify | Fetch phpinfo page
+      ansible.builtin.uri:
+        url: http://localhost/info.php
+        return_content: true
+      register: _http_info
+
+    - name: Verify | Assert phpinfo executed
+      ansible.builtin.assert:
+        that:
+          - "'PHP Version' in _http_info.content"
+        fail_msg: "phpinfo page did not execute"
+        success_msg: "phpinfo page executes"
+
+    - name: Verify | Fetch adminer
+      ansible.builtin.uri:
+        url: http://localhost/adminer/
+        return_content: true
+      register: _http_adminer
+
+    - name: Verify | Assert adminer served
+      ansible.builtin.assert:
+        that:
+          - "'Adminer' in _http_adminer.content"
+        fail_msg: "Adminer page did not render"
+        success_msg: "Adminer page renders"
+
+    - name: Verify | Fetch pimpmylog
+      ansible.builtin.uri:
+        url: http://localhost/pimpmylog/
+        return_content: true
+      failed_when: false
+      register: _http_pimpmylog
+
+    # Upstream PimpMyLog is dormant and calls get_magic_quotes_gpc()
+    # (removed in PHP 8.0), so the app itself fatals on every supported
+    # platform. The role keeps installing it (legacy dev-tool wiring);
+    # the wiring proof is the tools vhost access log (only this vhost
+    # writes it), while the pool+php path is already proven by gold.php
+    # through the same fastcgi_pass socket.
+    - name: Verify | Read tools vhost access log
+      ansible.builtin.slurp:
+        src: /var/log/nginx/tools_access.log
+      register: _tools_access_log
+
+    - name: Verify | Assert pimpmylog hit the tools vhost
+      ansible.builtin.assert:
+        that:
+          - "'/pimpmylog/' in (_tools_access_log.content | b64decode)"
+        fail_msg: "PimpMyLog request never reached the tools vhost"
+        success_msg: >-
+          PimpMyLog served through the tools vhost (status
+          {{ _http_pimpmylog.status | default('?') }}; upstream app is
+          PHP-8-incompatible and returns 500)
+
+    - name: Verify | GOLD | Restart the full serving chain
+      ansible.builtin.service:
+        name: "{{ item }}"
+        state: restarted
+      loop:
+        - mariadb
+        - "{{ _fpm_service }}"
+        - nginx
+
+    - name: Verify | GOLD | Refetch the probe after restarts
+      ansible.builtin.uri:
+        url: http://localhost/gold.php
+        return_content: true
+      register: _gold_probe_after
+      until: _gold_probe_after.status == 200
+      retries: 5
+      delay: 5
+
+    - name: Verify | GOLD | Assert restart survival renders the same data
+      ansible.builtin.assert:
+        that:
+          - "'LAMP_OK:{{ _gold_control }}' in _gold_probe_after.content"
+        fail_msg: "Restart survival failed: {{ _gold_probe_after.content }}"
+        success_msg: "Restart survival OK: {{ _gold_probe_after.content }}"
+
+    - name: Verify | GOLD | Cleanup probe file
+      ansible.builtin.file:
+        path: /var/www/tools/gold.php
+        state: absent
+
+    - name: Verify | Report installed versions
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: MariaDB {{ _mariadb_version.stdout }},
+          php-fpm {{ _php_fpm_version }} ({{ _fpm_service }}),
+          nginx {{ ansible_facts.packages['nginx'][0].version }},
+          GOLD {{ _gold_probe.content | trim }}

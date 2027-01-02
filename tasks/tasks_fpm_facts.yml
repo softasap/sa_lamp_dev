@@ -1,0 +1,67 @@
+---
+# Derive the PHP-FPM layout from the distro-installed PHP (distro-tracked
+# policy: one PHP per distro, spread 8.x across the supported platforms).
+# _php_fpm_version is auto-detected from /etc/php (Debian) or /etc/php*
+# (Alpine); RedHat-family paths carry no version component. A concrete
+# lamp_dev_tools_php_family ("8.4") overrides the Debian detection.
+- name: Tools | Detect PHP version (Debian family)
+  ansible.builtin.command: ls -1 /etc/php
+  register: _php_deb_versions
+  changed_when: false
+  when:
+    - ansible_os_family == 'Debian'
+    - lamp_dev_tools_php_family == 'default'
+
+- name: Tools | Detect PHP version (Alpine family)
+  ansible.builtin.find:
+    paths: /etc
+    patterns: 'php*'
+    file_type: directory
+  register: _php_alpine_dirs
+  when: ansible_os_family == 'Alpine'
+
+- name: Tools | Extract Alpine PHP version
+  ansible.builtin.set_fact:
+    _php_alpine_version: >-
+      {{ _php_alpine_dirs.files | map(attribute='path')
+         | map('regex_replace', '^/etc/php', '')
+         | sort | last }}
+  when: ansible_os_family == 'Alpine'
+
+- name: Tools | Set resolved php version
+  ansible.builtin.set_fact:
+    _php_fpm_version: >-
+      {{ lamp_dev_tools_php_family
+         if lamp_dev_tools_php_family != 'default'
+         else (_php_deb_versions.stdout_lines | last
+               if ansible_os_family == 'Debian'
+               else (_php_alpine_version
+                     if ansible_os_family == 'Alpine'
+                     else '')) | trim }}
+
+- name: Tools | Set per-family PHP-FPM facts
+  ansible.builtin.set_fact:
+    _fpm_pool_dir: >-
+      {{ '/etc/php/' ~ _php_fpm_version ~ '/fpm/pool.d'
+         if ansible_os_family == 'Debian'
+         else ('/etc/php' ~ _php_fpm_version ~ '/php-fpm.d'
+               if ansible_os_family == 'Alpine'
+               else '/etc/php-fpm.d') }}
+    _fpm_service: >-
+      {{ 'php' ~ _php_fpm_version ~ '-fpm'
+         if ansible_os_family == 'Debian'
+         else ('php-fpm' ~ _php_fpm_version
+               if ansible_os_family == 'Alpine'
+               else 'php-fpm') }}
+    _fpm_socket: >-
+      {{ '/run/php/dashboard-fpm.sock'
+         if ansible_os_family == 'Debian'
+         else ('/run/php-fpm' ~ _php_fpm_version ~ '/dashboard-fpm.sock'
+               if ansible_os_family == 'Alpine'
+               else '/run/php-fpm/dashboard-fpm.sock') }}
+
+- name: Tools | Report resolved PHP-FPM layout
+  ansible.builtin.debug:
+    msg: >-
+      fpm {{ _fpm_service }} (php {{ _php_fpm_version }}),
+      pool {{ _fpm_pool_dir }}, socket {{ _fpm_socket }}

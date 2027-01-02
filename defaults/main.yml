@@ -1,16 +1,29 @@
 ---
-
+# User owning the tool files and running the dashboard php-fpm pool.
 deployer_user: "{{ ansible_user_id }}"
 
 dashboard_php_pool_user: "{{ ansible_user_id }}"
 
+# Root of the tools site served by the tools vhost.
 lamp_dev_tools_base_dir: "/var/www/tools"
 
-lamp_dev_tools_php_family: "7.2"
+# PHP family selector, kept for backward compatibility with the legacy
+# role API. "default" (new default) auto-detects the distro-installed
+# PHP-FPM version; a concrete family ("8.3", "8.4", ...) pins it.
+lamp_dev_tools_php_family: default
 
+# Web server user/group of the nginx build installed by sa-nginx
+# (nginx.org packages run as nginx on every supported family). Override
+# only when composing with a distribution nginx build (www-data).
+dashboard_web_user: nginx
 
+# Log viewer settings.
 pimpmylog_dir: "{{ lamp_dev_tools_base_dir }}/pimpmylog"
 pimpmylog_version: master
-pimpmylog_unsecure: True
+# Dev-box semantics (kept from the legacy role): the directory is made
+# world-writable so the web process can persist its configuration.
+# Permissive by design for development boxes - not for production.
+pimpmylog_unsecure: true
 
+# DB admin UI.
 adminer_dir: "{{ lamp_dev_tools_base_dir }}/adminer"

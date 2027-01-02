@@ -1,0 +1,27 @@
+---
+# The docker converge composes the full LEMP stack from these companion
+# roles (molecule's galaxy dependency installs role-file, i.e. this file,
+# into ~/.ansible/roles, which is in the converge's role search path).
+# Pinned to the released tags whose role code matches the siblings'
+# molecule-upgrade branches (green on ubuntu2404/2604); galaxy imports
+# are not used because softasap/sa-nginx there is years stale.
+roles:
+  - name: sa-mariadb
+    src: https://github.com/softasap/sa-mariadb.git
+    version: 1.8.0
+  - name: sa-php-fpm
+    src: https://github.com/softasap/sa-php-fpm.git
+    version: 3.1.0
+  - name: sa-nginx
+    src: https://github.com/softasap/sa-nginx.git
+    version: 2.7.0
+collections:
+  - name: community.general
+    version: 10.5.0
+  - name: ansible.posix
+    version: 1.6.2
+  - name: community.docker
+  - name: ansible.mysql
+    version: 5.2.1
+  - name: community.mysql
+    version: 5.0.2

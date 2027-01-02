@@ -1,18 +1,23 @@
 ---
-# Install Adminer.
-- name: Adminer | create target folder
-  file:
+# Install Adminer (single-file DB admin UI).
+# Legacy latent bug fixed: the folder task declared `owner:` with no
+# value (None) - now the intended deployer_user.
+- name: Adminer | Create target folder
+  # no recurse: the file task's ownership must not fight get_url's
+  # per-file mode/owner (idempotence flip-flop the legacy recurse had)
+  ansible.builtin.file:
     path: "{{ adminer_dir }}"
     state: directory
-    recurse: true
-    owner:
-  become: yes
+    owner: "{{ deployer_user }}"
+    group: "{{ dashboard_web_user }}"
+    mode: "0755"
+  become: true
 
-- name: Download Adminer to configured directory.
-  get_url:
+- name: Adminer | Download Adminer to configured directory
+  ansible.builtin.get_url:
     url: https://www.adminer.org/latest.php
     dest: "{{ adminer_dir }}/index.php"
-    mode: 0644
+    mode: "0644"
     owner: "{{ deployer_user }}"
-    group: "www-data"
-  become: yes
+    group: "{{ dashboard_web_user }}"
+  become: true

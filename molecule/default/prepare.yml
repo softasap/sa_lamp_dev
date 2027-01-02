@@ -1,35 +1,111 @@
 ---
-- name: Prepare
+# Compose the LEMP stack the tools layer rides on, mirroring the legacy
+# prepare composition (sa_php_fpm + sa_nginx + sa_mariadb; postgres/pgweb
+# and mailhog auxiliaries dropped from the scenario - they are optional
+# dashboard links, not role dependencies).
+# Sibling roles resolve via the local scenario-roles symlinks in
+# molecule/default/roles/ (galaxy requirements.yml cannot carry `roles:`
+# into molecule scenarios, and symlinking avoids pinning the released
+# pre-conversion variants).
+#
+# sa-php-fpm serves the Debian-family platforms (its family selector
+# works there); RedHat/Alpine get the direct distro php-fpm install
+# (same wiring sa-php-fpm's successor generation uses) until that role
+# itself is converted for those families.
+- name: Prepare - compose the LEMP dev stack
   hosts: all
   gather_facts: false
+
   pre_tasks:
-    - name: Install python for Ansible
-      raw: test -e /usr/bin/python || test -e /usr/bin/python3 || (apt -y update && apt install -y python-minimal)
+    # See converge.yml - generic/alpine319 ships no python3; raw bootstrap
+    # is deterministic on fresh boxes.
+    - name: Bootstrap python3 for Ansible (fresh boxes without it)
+      ansible.builtin.raw: |
+        command -v /usr/bin/python3 >/dev/null 2>&1 && exit 0
+        if command -v apk >/dev/null 2>&1; then apk update && apk add python3; \
+        elif command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y --no-install-recommends python3; \
+        elif command -v dnf >/dev/null 2>&1; then dnf install -y python3; \
+        else echo "no known package manager for python3 bootstrap"; exit 1; fi
       become: true
       changed_when: false
 
-    - name: gather facts
-      setup:
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    - name: Refresh apk index
+      community.general.apk:
+        update_cache: true
+      become: true
+      changed_when: false
+      when: ansible_os_family == 'Alpine'
+
+    - name: Refresh dnf metadata
+      ansible.builtin.command: dnf -y makecache --setopt=metadata_expire=600
+      become: true
+      changed_when: false
+      failed_when: false
+      when: ansible_os_family == 'RedHat'
+
+    # sa-nginx's RPM install branch tests ansible_distribution against
+    # RedHat/CentOS/Fedora only - "Rocky" (rocky9) falls through and the
+    # role would later patch a missing /etc/nginx/nginx.conf. Latent
+    # upstream gap (sa-nginx matrix has no rocky9): pre-install the distro
+    # nginx so sa-nginx's presence check short-circuits to its layout
+    # wiring on top of the distro package. Remove once sa-nginx grows the
+    # Rocky/Alma condition.
+    - name: Prepare | Pre-install distro nginx on Rocky (upstream sa-nginx gap)
+      ansible.builtin.package:
+        name: nginx
+        state: present
+      become: true
+      when: ansible_distribution == 'Rocky' or ansible_distribution == 'AlmaLinux'
 
   roles:
-    - {
-        name: "sa_php_fpm"
-      }
-    - {
-        name: "sa_nginx",
-        nginx_groups: ["www-data"],
-      }
-    - {
-        name: "sa_postgres"
-      }
-    - {
-        name: "sa_mariadb"
-      }
-    - {
-        name: "sa_dev_pgweb"
-      }
-    - {
-        name: "sa_mailhog"
-      }
+    - role: sa-mariadb
+    - role: sa-nginx
 
+  tasks:
+    - name: Prepare | Install php-fpm (Debian family via sa-php-fpm)
+      ansible.builtin.include_role:
+        name: sa-php-fpm
+      when: ansible_os_family == 'Debian'
 
+    - name: Prepare | Install php-fpm (RedHat family, distro packages)
+      when: ansible_os_family == 'RedHat'
+      block:
+        - name: Prepare | Install php-fpm + mysqli (dnf)
+          ansible.builtin.package:
+            name:
+              - php-fpm
+              - php-mysqlnd
+            state: present
+          become: true
+
+        - name: Prepare | Ensure php-fpm is running
+          ansible.builtin.service:
+            name: php-fpm
+            state: started
+            enabled: true
+          become: true
+
+    - name: Prepare | Install php-fpm (Alpine family, distro packages)
+      when: ansible_os_family == 'Alpine'
+      block:
+        - name: Prepare | Install php-fpm + extensions (apk)
+          community.general.apk:
+            name:
+              - php82-fpm
+              - php82-mysqli
+              - php82-mysqlnd
+              - php82-session
+              - php82-mbstring
+              - php82-openssl
+            state: present
+          become: true
+
+        - name: Prepare | Ensure php-fpm is running
+          ansible.builtin.service:
+            name: php-fpm82
+            state: started
+            enabled: true
+          become: true
